@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 APP_NAME = "Voice Notes"
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 # Speech models, smallest first. All work offline once downloaded.
 MODELS = {
@@ -39,6 +39,8 @@ DEFAULT_SETTINGS = {
     "keep_recordings": True,
     "speak_messages": True,
     "play_tones": True,
+    # When you finish a note (new note or closing), ask: save, delete or keep writing.
+    "ask_save_delete": True,
     # Names and unusual words whisper should expect, for example "Carol, Sona, Linda".
     "words_to_know": "Carol, Josh, Sona, Linda",
 }
@@ -265,6 +267,126 @@ def restore_note(deleted_path: str) -> str:
     if os.path.exists(audio):
         shutil.move(audio, os.path.splitext(target)[0] + ".wav")
     return target
+
+
+# ---------------------------------------------------------------- the Saved Notes Log
+
+LOG_ACTIONS = {
+    "new": "Saved new note",
+    "saved": "Saved",
+    "deleted": "Deleted",
+    "restored": "Restored",
+    "added": "Added from the terminal",
+    "found": "Saved before the log began",
+}
+LOG_LIMIT = 5000
+
+
+@dataclass
+class LogEntry:
+    stamp: float
+    action: str
+    title: str
+    path: str
+    words: int = 0
+
+    def when(self) -> str:
+        return friendly_time(self.stamp)
+
+    def what(self) -> str:
+        return LOG_ACTIONS.get(self.action, self.action.capitalize())
+
+    def exact_time(self) -> str:
+        then = datetime.fromtimestamp(self.stamp)
+        return f"{then.strftime('%A, %B')} {then.day}, {then.year}, " + \
+            then.strftime("%I:%M %p").lstrip("0")
+
+    def label(self) -> str:
+        return f"{self.what()}: {self.title}, {self.when()}"
+
+    @property
+    def note_exists(self) -> bool:
+        return os.path.isfile(self.path)
+
+    @property
+    def can_open(self) -> bool:
+        return self.note_exists and os.path.dirname(self.path) == notes_dir()
+
+
+def log_path() -> str:
+    return os.path.join(data_dir(), "saved-notes-log.jsonl")
+
+
+def _start_log(skip: str = "") -> None:
+    """The first time, the log begins with every note you already have
+    (except skip, the note being written in the log right now)."""
+    path = log_path()
+    if os.path.exists(path):
+        return
+    notes = sorted(_notes_in(notes_dir()), key=lambda n: n.modified)
+    with open(path, "w", encoding="utf-8") as f:
+        for n in notes:
+            if n.path == skip:
+                continue
+            f.write(json.dumps({"stamp": n.modified, "action": "found", "title": n.title,
+                                "path": n.path, "words": n.words}) + "\n")
+
+
+def log_event(action: str, path: str, text: str | None = None,
+              stamp: float | None = None) -> LogEntry:
+    """Writes one line in the Saved Notes Log: what happened to which note, and when."""
+    _start_log(skip=path)
+    if text is None:
+        text = read_note(path)
+    entry = LogEntry(stamp if stamp is not None else time.time(), action,
+                     title_of(text), path, len(text.split()))
+    with open(log_path(), "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry.__dict__) + "\n")
+    _trim_log()
+    return entry
+
+
+def _trim_log() -> None:
+    path = log_path()
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.readlines()
+    except OSError:
+        return
+    if len(lines) > LOG_LIMIT:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.writelines(lines[-LOG_LIMIT:])
+        os.replace(tmp, path)
+
+
+def read_log(query: str = "") -> list[LogEntry]:
+    """Every entry in the Saved Notes Log, newest first."""
+    _start_log()
+    words = query.lower().split()
+    entries = []
+    try:
+        with open(log_path(), encoding="utf-8") as f:
+            for line in f:
+                try:
+                    d = json.loads(line)
+                    e = LogEntry(float(d["stamp"]), str(d["action"]), str(d["title"]),
+                                 str(d["path"]), int(d.get("words", 0)))
+                except (ValueError, KeyError, TypeError):
+                    continue
+                hay = f"{e.what()} {e.title} {e.when()}".lower()
+                if all(w in hay for w in words):
+                    entries.append(e)
+    except OSError:
+        pass
+    entries.reverse()
+    return entries
+
+
+def clear_log() -> None:
+    """Empties the log. The notes themselves are not touched."""
+    with open(log_path(), "w", encoding="utf-8"):
+        pass
 
 
 def join_text(existing: str, cursor: int, new: str) -> tuple[str, int]:

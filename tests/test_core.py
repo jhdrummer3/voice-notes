@@ -115,5 +115,58 @@ class Core(unittest.TestCase):
         self.assertNotIn("Banana bread recipe", names("deleted"))
 
 
+    def test_saved_notes_log(self):
+        if os.path.exists(core.log_path()):
+            os.remove(core.log_path())
+        old = core.add_note("Older note from before\n")
+        entries = core.read_log()
+        self.assertIn(old, [e.path for e in entries if e.action == "found"])
+        os.remove(core.log_path())
+        first = core.add_note("First one logged\n")
+        core.log_event("new", first)
+        self.assertEqual([e.action for e in core.read_log() if e.path == first], ["new"])
+        a = core.add_note("Garden plan\nplant beans\n")
+        core.log_event("new", a, stamp=10_000_000_000)
+        core.save_note(a, "Garden plan\nplant beans and peas\n")
+        core.log_event("saved", a, stamp=10_000_000_100)
+        newest = core.read_log()[0]
+        self.assertEqual((newest.action, newest.title, newest.words),
+                         ("saved", "Garden plan", 6))
+        self.assertTrue(newest.can_open)
+        self.assertEqual(newest.label().split(":")[0], "Saved")
+        gone = core.delete_note(a)
+        core.log_event("deleted", gone, stamp=10_000_000_200)
+        top = core.read_log()[0]
+        self.assertEqual(top.what(), "Deleted")
+        self.assertTrue(top.note_exists)
+        self.assertFalse(top.can_open)
+        back = core.restore_note(gone)
+        core.log_event("restored", back, stamp=10_000_000_300)
+        self.assertEqual(core.read_log()[0].action, "restored")
+        self.assertEqual({e.action for e in core.read_log("garden plan")},
+                         {"new", "saved", "deleted", "restored"})
+        self.assertEqual(core.read_log("no such words here"), [])
+        with open(core.log_path(), "a") as f:
+            f.write("not json\n")
+        self.assertEqual(core.read_log()[0].action, "restored")
+        core.clear_log()
+        self.assertEqual(core.read_log(), [])
+        self.assertTrue(os.path.exists(back))
+
+    def test_log_is_trimmed(self):
+        core.clear_log()
+        p = core.add_note("Trim me\n")
+        limit, core.LOG_LIMIT = core.LOG_LIMIT, 5
+        try:
+            for i in range(8):
+                core.log_event("saved", p, stamp=float(i + 1))
+            self.assertEqual(len(core.read_log()), 5)
+            self.assertEqual(core.read_log()[0].stamp, 8.0)
+        finally:
+            core.LOG_LIMIT = limit
+
+    def test_ask_setting_default(self):
+        self.assertTrue(core.load_settings()["ask_save_delete"])
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

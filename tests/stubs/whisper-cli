@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Stand-in speech recognizer for the window test: always "hears" the same words.
+echo " Buy milk."

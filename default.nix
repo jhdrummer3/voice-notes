@@ -2,7 +2,7 @@
 
 pkgs.python3Packages.buildPythonApplication {
   pname = "voice-notes";
-  version = "1.2.0";
+  version = "1.3.0";
   format = "other";
   src = pkgs.lib.cleanSource ./.;
   nativeBuildInputs = [ pkgs.wrapGAppsHook3 pkgs.gobject-introspection ];
@@ -19,7 +19,7 @@ pkgs.python3Packages.buildPythonApplication {
   preFixup = ''
     makeWrapperArgs+=(
       "''${gappsWrapperArgs[@]}"
-      --set VOICE_NOTES_WHISPER "${pkgs.whisper-cpp}/bin/whisper-cli"
+      --set-default VOICE_NOTES_WHISPER "${pkgs.whisper-cpp}/bin/whisper-cli"
       --suffix PATH : "${pkgs.lib.makeBinPath [ pkgs.pipewire pkgs.pulseaudio pkgs.alsa-utils pkgs.xdg-utils ]}:/run/current-system/sw/bin"
     )
   '';
