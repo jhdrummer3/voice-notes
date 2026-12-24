@@ -59,8 +59,28 @@ The Note Library
   whether it has a recording. The Preview (Alt P) shows the whole note.
   Enter or Open note (Alt O) opens the note to read or change it.
   Read aloud (Alt R or Control R) reads the chosen note; again stops.
+  Delete note (Alt D, or the Delete key in the list) moves a note to the
+  Deleted notes shelf.
   On the Deleted notes shelf, Restore note (Alt E) brings a note back.
   Escape or Close leaves the Library.
+
+Save or delete
+  When you finish a note you changed, by starting a new note or closing
+  Voice Notes, you are asked: Save, Delete, or Keep writing.
+  Save (Alt S or Enter) keeps the note. Delete (Alt D) moves it to the
+  Deleted notes shelf, so you can still get it back. Keep writing (Alt K
+  or Escape) goes back to the note.
+  You can turn this question off in Settings.
+
+The Saved Notes Log
+  Press Control Shift V, or the Saved log button (Alt V), to see every
+  note you saved, deleted or restored, in one place, newest first.
+  Each line says what happened, the note's name, when, and its words.
+  The first time, the log begins with all the notes you already have.
+  Find (Alt F) shows only lines with these words.
+  The Preview (Alt P) shows the exact date and time and the whole note.
+  Enter or Open note (Alt O) opens the note.
+  Clear log (Alt L) empties the log. Your notes are not deleted.
 
 Dictating
   Press Control D (or F5). You hear a rising beep. Speak.
@@ -77,6 +97,7 @@ Keys
   Control S        save now (notes also save by themselves)
   Control R        read the note aloud, or stop reading
   Control Shift L  open the Note Library
+  Control Shift V  open the Saved Notes Log
   Control Page Down  next (older) note
   Control Page Up    previous (newer) note
   Control F        search notes
@@ -138,6 +159,7 @@ def cli_dictate() -> int:
         return 1
     path = wav[:-4] + ".txt"
     core.save_note(path, text + "\n")
+    core.log_event("added", path)
     if not settings["keep_recordings"]:
         os.remove(wav)
     print(text)
@@ -160,7 +182,9 @@ def cli(argv: list[str]) -> int | None:
         if not text:
             print("Nothing to save.", file=sys.stderr)
             return 1
-        print("Saved to " + core.add_note(text + "\n"))
+        path = core.add_note(text + "\n")
+        core.log_event("added", path)
+        print("Saved to " + path)
         return 0
     if arg == "--list":
         notes = core.list_notes(" ".join(argv[1:]))
@@ -224,7 +248,10 @@ def run_window(dictate_now: bool) -> int:
             self.speak.set_active(settings["speak_messages"])
             self.tones = Gtk.CheckButton.new_with_mnemonic("Play _beeps when recording starts and stops")
             self.tones.set_active(settings["play_tones"])
-            for w in (self.keep, self.speak, self.tones):
+            self.ask = Gtk.CheckButton.new_with_mnemonic(
+                "_Ask to save or delete when I finish a note")
+            self.ask.set_active(settings["ask_save_delete"])
+            for w in (self.keep, self.speak, self.tones, self.ask):
                 box.add(w)
 
             folder = Gtk.Button.new_with_mnemonic("_Open notes folder")
@@ -243,6 +270,7 @@ def run_window(dictate_now: bool) -> int:
             out["keep_recordings"] = self.keep.get_active()
             out["speak_messages"] = self.speak.get_active()
             out["play_tones"] = self.tones.get_active()
+            out["ask_save_delete"] = self.ask.get_active()
             return out
 
     OPEN = 1
@@ -262,6 +290,9 @@ def run_window(dictate_now: bool) -> int:
             self.restore_btn = Gtk.Button.new_with_mnemonic("R_estore note")
             self.restore_btn.connect("clicked", lambda *_: self.restore())
             self.get_action_area().pack_start(self.restore_btn, False, False, 0)
+            self.delete_btn = Gtk.Button.new_with_mnemonic("_Delete note")
+            self.delete_btn.connect("clicked", lambda *_: self.delete())
+            self.get_action_area().pack_start(self.delete_btn, False, False, 0)
             self.add_button("_Close", Gtk.ResponseType.CLOSE)
 
             box = self.get_content_area()
@@ -357,7 +388,8 @@ def run_window(dictate_now: bool) -> int:
             shelf = core.SHELVES[self.shelf.get_active_id()]
             count = len(notes)
             what = f"{count} note{'' if count == 1 else 's'}" if count else "No notes"
-            hint = " Enter opens a note." if count and not self.deleted_shelf() else ""
+            hint = (" Enter opens a note. Delete removes it."
+                    if count and not self.deleted_shelf() else "")
             if count and self.deleted_shelf():
                 hint = " Alt E restores a note."
             self.status.set_text(f"{shelf}: {what}.{hint}")
@@ -374,6 +406,8 @@ def run_window(dictate_now: bool) -> int:
             self.open_btn.set_sensitive(chosen and not self.deleted_shelf())
             self.restore_btn.set_visible(self.deleted_shelf())
             self.restore_btn.set_sensitive(chosen)
+            self.delete_btn.set_visible(not self.deleted_shelf())
+            self.delete_btn.set_sensitive(chosen)
             self.read_btn.set_sensitive(chosen or self.reading)
             self.read_btn.set_label("Stop _reading" if self.reading else "_Read aloud")
 
@@ -424,22 +458,202 @@ def run_window(dictate_now: bool) -> int:
             if not path:
                 return
             title = core.title_of(core.read_note(path))
-            core.restore_note(path)
+            core.log_event("restored", core.restore_note(path))
             self.fill()
             message = f"Restored {title}. It is back in All notes."
+            self.status.set_text(message)
+            core.speak(message)
+
+        def delete(self):
+            """Moves the chosen note to the Deleted shelf. It can be restored."""
+            path = self.path()
+            if not path or self.deleted_shelf():
+                return
+            self.reading = False
+            model, it = self.view.get_selection().get_selected()
+            index = model.get_path(it).get_indices()[0]
+            title = core.title_of(core.read_note(path))
+            core.log_event("deleted", core.delete_note(path))
+            self.fill()
+            if len(self.store):
+                index = min(index, len(self.store) - 1)
+                self.view.get_selection().select_iter(self.store.get_iter((index,)))
+            self.view.grab_focus()
+            message = f"Deleted {title}. It is on the Deleted notes shelf."
             self.status.set_text(message)
             core.speak(message)
 
         def on_key(self, _w, event):
             ctrl = bool(event.state & Gdk.ModifierType.CONTROL_MASK)
             key = Gdk.keyval_to_lower(event.keyval)
-            if ctrl and key == Gdk.KEY_r:
+            if key == Gdk.KEY_Delete and self.view.has_focus():
+                self.delete()
+            elif ctrl and key == Gdk.KEY_r:
                 self.toggle_reading()
             elif ctrl and key == Gdk.KEY_f:
                 self.find.grab_focus()
             else:
                 return False
             return True
+
+    class LogDialog(Gtk.Dialog):
+        """The Saved Notes Log: every note saved, deleted or restored, newest first."""
+
+        def __init__(self, parent):
+            super().__init__(title="Saved Notes Log", transient_for=parent, modal=True)
+            self.set_default_size(900, 600)
+            self.chosen: str | None = None
+            self.speak_on = parent.settings["speak_messages"]
+            self.open_btn = self.add_button("_Open note", OPEN)
+            self.clear_btn = Gtk.Button.new_with_mnemonic("C_lear log")
+            self.clear_btn.connect("clicked", lambda *_: self.clear())
+            self.get_action_area().pack_start(self.clear_btn, False, False, 0)
+            self.add_button("_Close", Gtk.ResponseType.CLOSE)
+
+            box = self.get_content_area()
+            box.set_spacing(6)
+            box.set_border_width(10)
+            row = Gtk.Box(spacing=6)
+            box.pack_start(row, False, False, 0)
+            label = Gtk.Label(label="_Find:", use_underline=True)
+            self.find = Gtk.SearchEntry()
+            label.set_mnemonic_widget(self.find)
+            row.pack_start(label, False, False, 0)
+            row.pack_start(self.find, False, False, 0)
+            self.find.connect("search-changed", lambda *_: self.fill())
+
+            paned = Gtk.Paned()
+            box.pack_start(paned, True, True, 0)
+            left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            list_label = Gtk.Label(label="_Log, newest first", use_underline=True, xalign=0)
+            left.pack_start(list_label, False, False, 0)
+            # What happened, note, when, words, path, exact time
+            self.store = Gtk.ListStore(str, str, str, str, str, str)
+            self.view = Gtk.TreeView(model=self.store)
+            for i, title in enumerate(("What happened", "Note", "When", "Words")):
+                self.view.append_column(Gtk.TreeViewColumn(title, Gtk.CellRendererText(), text=i))
+            self.view.set_search_column(1)
+            list_label.set_mnemonic_widget(self.view)
+            self.view.get_accessible().set_name("Saved Notes Log")
+            self.view.get_selection().connect("changed", self.on_select)
+            self.view.connect("row-activated", lambda *_: self.open_chosen())
+            scroll = Gtk.ScrolledWindow()
+            scroll.set_size_request(520, -1)
+            scroll.add(self.view)
+            left.pack_start(scroll, True, True, 0)
+            paned.pack1(left, True, False)
+
+            right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            preview_label = Gtk.Label(label="_Preview", use_underline=True, xalign=0)
+            right.pack_start(preview_label, False, False, 0)
+            self.preview = Gtk.TextView(editable=False, cursor_visible=True,
+                                        wrap_mode=Gtk.WrapMode.WORD_CHAR,
+                                        left_margin=6, right_margin=6)
+            preview_label.set_mnemonic_widget(self.preview)
+            self.preview.get_accessible().set_name("Preview")
+            scroll = Gtk.ScrolledWindow()
+            scroll.add(self.preview)
+            right.pack_start(scroll, True, True, 0)
+            paned.pack2(right, True, False)
+
+            self.status = Gtk.Label(xalign=0, selectable=True)
+            self.status.get_accessible().set_role(_status_role())
+            box.pack_start(self.status, False, False, 0)
+
+            self.connect("key-press-event", self.on_key)
+            self.connect("response", self.on_response)
+            self.fill()
+            self.show_all()
+            self.view.grab_focus()
+            if self.speak_on:
+                core.speak(self.status.get_text())
+
+        def chosen_row(self):
+            model, it = self.view.get_selection().get_selected()
+            return model[it] if it is not None else None
+
+        def fill(self):
+            entries = core.read_log(self.find.get_text())
+            self.store.clear()
+            for e in entries:
+                self.store.append([e.what(), e.title, e.when(), str(e.words), e.path,
+                                   e.exact_time()])
+            count = len(entries)
+            saved = len({e.path for e in entries if e.action in ("new", "saved", "found", "added")})
+            if count:
+                self.status.set_text(
+                    f"Saved Notes Log: {count} entr{'y' if count == 1 else 'ies'}, "
+                    f"{saved} note{'' if saved == 1 else 's'} saved. "
+                    "Enter opens a note.")
+                self.view.get_selection().select_iter(self.store.get_iter_first())
+            else:
+                self.status.set_text("Saved Notes Log: nothing yet. Every note you save, "
+                                     "delete or restore is written here.")
+                self.preview.get_buffer().set_text("")
+            self.update_buttons()
+
+        def can_open(self, path):
+            return bool(path) and os.path.isfile(path) and \
+                os.path.dirname(path) == core.notes_dir()
+
+        def update_buttons(self):
+            row = self.chosen_row()
+            self.open_btn.set_sensitive(row is not None and self.can_open(row[4]))
+            self.clear_btn.set_sensitive(len(self.store) > 0)
+
+        def on_select(self, *_):
+            row = self.chosen_row()
+            if row is None:
+                return
+            path = row[4]
+            if os.path.isfile(path):
+                where = "" if self.can_open(path) else \
+                    "This note is on the Deleted notes shelf.\n\n"
+                body = where + core.read_note(path)
+            else:
+                body = "This note is no longer in your notes folder."
+            self.preview.get_buffer().set_text(f"{row[0]}: {row[1]}\n{row[5]}\n\n{body}")
+            self.update_buttons()
+
+        def open_chosen(self):
+            row = self.chosen_row()
+            if row is None:
+                return
+            if self.can_open(row[4]):
+                self.response(OPEN)
+            else:
+                message = "That note was deleted or moved. Restore it in the Note Library."
+                self.status.set_text(message)
+                core.speak(message)
+
+        def on_response(self, _d, response):
+            if response == OPEN:
+                row = self.chosen_row()
+                self.chosen = row[4] if row is not None else None
+
+        def clear(self):
+            dialog = Gtk.MessageDialog(transient_for=self, modal=True,
+                                       message_type=Gtk.MessageType.QUESTION,
+                                       buttons=Gtk.ButtonsType.YES_NO,
+                                       text="Clear the Saved Notes Log?")
+            dialog.format_secondary_text("Only the log is emptied. Your notes are "
+                                         "not deleted.")
+            answer = dialog.run()
+            dialog.destroy()
+            if answer != Gtk.ResponseType.YES:
+                return
+            core.clear_log()
+            self.fill()
+            message = "The log is cleared. Your notes are still there."
+            self.status.set_text(message)
+            core.speak(message)
+
+        def on_key(self, _w, event):
+            ctrl = bool(event.state & Gdk.ModifierType.CONTROL_MASK)
+            if ctrl and Gdk.keyval_to_lower(event.keyval) == Gdk.KEY_f:
+                self.find.grab_focus()
+                return True
+            return False
 
     class Window(Gtk.ApplicationWindow):
         def __init__(self, app):
@@ -454,6 +668,9 @@ def run_window(dictate_now: bool) -> int:
             self.save_timer = 0
             self.loading = False
             self.reading = False
+            self.changed = False   # the open note was changed since it was opened
+            self.unlogged = False  # changes not yet written in the Saved Notes Log
+            self.made_here = False  # the open note was first saved during this visit
 
             outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, border_width=8)
             self.add(outer)
@@ -472,6 +689,8 @@ def run_window(dictate_now: bool) -> int:
             button("_Save", lambda: self.save_now(announce=True), "Save now (Control S)")
             button("Note L_ibrary", self.open_library,
                    "Browse all your notes (Control Shift L)")
+            button("Sa_ved log", self.open_log,
+                   "Saved Notes Log: every note saved, deleted or restored (Control Shift V)")
             self.dictate_btn = button("_Dictate", self.toggle_dictation,
                                       "Start or stop dictating (Control D)")
             self.play_btn = button("_Play recording", self.toggle_play,
@@ -605,6 +824,8 @@ def run_window(dictate_now: bool) -> int:
         def on_text_changed(self, *_):
             if self.loading:
                 return
+            self.changed = True
+            self.unlogged = True
             if self.save_timer:
                 GLib.source_remove(self.save_timer)
             self.save_timer = GLib.timeout_add(800, self.save_now)
@@ -618,12 +839,15 @@ def run_window(dictate_now: bool) -> int:
                 if not text.strip():
                     return False
                 self.current = core.new_note_path()
+                self.made_here = True
                 core.save_note(self.current, text)
                 self.reload(keep=self.current)
             else:
                 core.save_note(self.current, text)
                 self.update_row(self.current)
             if announce:
+                self.write_log(force=True)
+                self.changed = False
                 if self.current is None:
                     self.set_status("Nothing to save yet. This note is empty.", say=True)
                 else:
@@ -632,14 +856,106 @@ def run_window(dictate_now: bool) -> int:
                                     f"saved note{'' if count == 1 else 's'}.", say=True)
             return False
 
+        def write_log(self, force=False):
+            """Writes the open note in the Saved Notes Log, if it changed (or force)."""
+            if self.current is None or not os.path.exists(self.current):
+                return
+            if not (force or self.unlogged):
+                return
+            core.log_event("new" if self.made_here else "saved", self.current,
+                           self.note_text())
+            self.made_here = False
+            self.unlogged = False
+
+        def leave_note(self):
+            """Saves the open note and logs it, before another note is opened."""
+            self.save_now()
+            self.write_log()
+            self.changed = False
+            self.made_here = False
+
+        def ask_save_or_delete(self):
+            """When a changed note is finished: Save, Delete or Keep writing.
+            Returns "save", "delete" or "keep". Without changes it returns "save"."""
+            text = self.note_text()
+            if not self.settings["ask_save_delete"] or not self.changed:
+                return "save"
+            if self.current is None and not text.strip():
+                return "save"
+            title = core.title_of(text)
+            dialog = Gtk.MessageDialog(transient_for=self, modal=True,
+                                       title="Save or delete?",
+                                       message_type=Gtk.MessageType.QUESTION,
+                                       text=f"Save or delete the note {title}?")
+            dialog.format_secondary_text(
+                "Save keeps it in your notes and in the Saved Notes Log. "
+                "Delete moves it to the Deleted notes shelf, so you can get it back. "
+                "Keep writing goes back to the note. "
+                "You can turn off this question in Settings.")
+            dialog.add_button("_Keep writing", Gtk.ResponseType.CANCEL)
+            dialog.add_button("_Delete", Gtk.ResponseType.NO)
+            save = dialog.add_button("_Save", Gtk.ResponseType.YES)
+            dialog.set_default_response(Gtk.ResponseType.YES)
+            save.grab_focus()
+            answer = dialog.run()
+            dialog.destroy()
+            if answer == Gtk.ResponseType.YES:
+                self.save_now()
+                self.write_log(force=True)
+                self.set_status(f"Saved: {title}.", say=True)
+                return "save"
+            if answer == Gtk.ResponseType.NO:
+                self.remove_open_note(title)
+                return "delete"
+            self.text.grab_focus()
+            self.set_status("Keep writing.", say=True)
+            return "keep"
+
+        def remove_open_note(self, title):
+            """Moves the open note to the Deleted shelf, without asking again."""
+            if self.save_timer:
+                GLib.source_remove(self.save_timer)
+                self.save_timer = 0
+            self.stop_play()
+            if self.current and os.path.exists(self.current):
+                gone = core.delete_note(self.current)
+                core.log_event("deleted", gone)
+            self.current = None
+            self.changed = self.unlogged = self.made_here = False
+            self.set_text("")
+            self.reload()
+            self.set_status(f"Deleted {title}. It is on the Deleted notes shelf "
+                            "in the Note Library.", say=True)
+
+        def open_log(self):
+            self.save_now()
+            self.write_log()
+            self.reading = False
+            dialog = LogDialog(self)
+            dialog.run()
+            chosen = dialog.chosen
+            dialog.destroy()
+            if chosen and os.path.exists(chosen):
+                self.leave_note()
+                self.open_path(chosen)
+            else:
+                self.set_status("Closed the Saved Notes Log.")
+
         # ------------------------------------------------ reviewing
         def open_library(self):
             self.save_now()
+            self.write_log()
             self.reading = False
             dialog = LibraryDialog(self)
             dialog.run()
             chosen = dialog.chosen
             dialog.destroy()
+            if self.current and not os.path.exists(self.current):
+                # The open note was deleted in the Library.
+                self.stop_play()
+                self.current = None
+                self.changed = self.unlogged = self.made_here = False
+                self.set_text("")
             # Restored notes come back to the list.
             self.reload(keep=self.current)
             if chosen:
@@ -708,7 +1024,14 @@ def run_window(dictate_now: bool) -> int:
 
         # ------------------------------------------------ actions
         def new_note(self, announce=True):
-            self.save_now()
+            if announce:
+                answer = self.ask_save_or_delete()
+                if answer == "keep":
+                    return
+                if answer == "delete":
+                    self.text.grab_focus()
+                    return
+            self.leave_note()
             self.stop_play()
             self.reading = False
             self.current = None
@@ -728,7 +1051,7 @@ def run_window(dictate_now: bool) -> int:
             path = model[it][1]
             if path == self.current:
                 return
-            self.save_now()
+            self.leave_note()
             self.stop_play()
             self.reading = False
             self.current = path
@@ -762,8 +1085,9 @@ def run_window(dictate_now: bool) -> int:
                 return
             self.save_now()
             self.stop_play()
-            core.delete_note(self.current)
+            core.log_event("deleted", core.delete_note(self.current))
             self.current = None
+            self.changed = self.unlogged = self.made_here = False
             self.reload()
             if len(self.store):
                 self.view.get_selection().select_iter(self.store.get_iter_first())
@@ -837,6 +1161,7 @@ def run_window(dictate_now: bool) -> int:
             self.save_now()
             if self.current is None:
                 self.current = core.new_note_path()
+                self.made_here = True
                 core.save_note(self.current, self.note_text())
                 self.reload(keep=self.current)
             self.dictating_into = self.current
@@ -908,10 +1233,12 @@ def run_window(dictate_now: bool) -> int:
                 self.buffer.set_text(new_text)
                 self.buffer.place_cursor(self.buffer.get_iter_at_offset(new_cursor))
                 self.loading = False
+                self.changed = self.unlogged = True
                 self.save_now()
             elif target and os.path.exists(target):
                 old = core.read_note(target)
                 core.save_note(target, core.join_text(old, len(old), text)[0])
+                core.log_event("saved", target)
                 self.update_row(target)
             if self.settings["keep_recordings"] and target and os.path.exists(target):
                 core.append_wav(target[:-4] + ".wav", wav)
@@ -1009,6 +1336,8 @@ def run_window(dictate_now: bool) -> int:
                 self.copy_note()
             elif ctrl and shift and key == Gdk.KEY_l:
                 self.open_library()
+            elif ctrl and shift and key == Gdk.KEY_v:
+                self.open_log()
             elif not ctrl:
                 return False
             elif key == Gdk.KEY_n:
@@ -1040,7 +1369,11 @@ def run_window(dictate_now: bool) -> int:
         def on_close(self, *_):
             if self.recorder.recording:
                 self.finish_on_close()
-            self.save_now()
+            if self.busy:
+                self.save_now()
+            elif self.ask_save_or_delete() == "keep":
+                return True
+            self.leave_note()
             self.stop_play()
             self.reading = False
             return False

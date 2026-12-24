@@ -31,6 +31,17 @@ is needed.
   longest), find words, and see each note's date, length and whether it has
   a recording, with a preview of the whole note. Enter opens a note, Control
   R reads it aloud, and on the Deleted notes shelf you can restore a note.
+- Delete note in the Note Library (Alt D, or the Delete key) moves a note
+  to the Deleted notes shelf.
+- Save or delete: when you finish a note you changed (new note or closing),
+  Voice Notes asks: Save, Delete, or Keep writing. Delete moves it to the
+  Deleted notes shelf, so you can get it back. You can turn this off in
+  Settings.
+- Control Shift V or the Saved log button: the Saved Notes Log. Every note
+  you save, delete or restore is written here, with the date and time, in
+  one place, newest first. The first time, it begins with all the notes you
+  already have. Enter opens a note; Clear log empties the log but never
+  deletes notes.
 - Control Page Down and Control Page Up: go to the next (older) or previous
   (newer) saved note. Each says its name and date.
 - Control D or F5: start dictating. You hear a rising beep. Speak.
